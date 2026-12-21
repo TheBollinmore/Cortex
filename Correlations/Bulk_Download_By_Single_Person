@@ -1,0 +1,27 @@
+Counts each file once per account, however many times it was requested, and sums the sizes of those distinct files.
+Alerts on 100 or more distinct files, or 5 GB or more, in a rolling 24 hours.
+People only (UserType = 0), so the backup and scanning applications are out.
+folder_zip_download is 1 when the SharePoint "download folder as ZIP" feature was used; unmanaged_device is 1 when any of the downloads came from a device Entra does not manage.
+
+
+config case_sensitive = false timeframe = 24h
+| dataset = msft_o365_sharepoint_online_raw
+| filter Operation = "FileDownloaded" and UserType = 0
+| alter account   = lowercase(UserId)
+| alter bytes     = to_float(FileSizeBytes)
+| alter zip_dl    = if(UserAgent contains "Transform_Zip", 1, 0)
+| alter unmanaged = if(IsManagedDevice = false, 1, 0)
+| comp max(bytes) as file_bytes, count(Operation) as events, max(zip_dl) as zip_dl, max(unmanaged) as unmanaged,
+       max(SiteUrl) as site, max(ClientIP) as ip, max(ApplicationDisplayName) as app,
+       min(_time) as first_dl, max(_time) as last_dl
+  by account, ObjectId
+| comp count(ObjectId) as distinct_files, sum(file_bytes) as total_bytes, sum(events) as download_events,
+       count_distinct(site) as sites, count_distinct(ip) as source_ips, max(site) as example_site,
+       max(app) as example_client, max(zip_dl) as folder_zip_download, max(unmanaged) as unmanaged_device,
+       min(first_dl) as first_download, max(last_dl) as last_download
+  by account
+| alter unique_gb = divide(round(divide(total_bytes, 107374182.4)), 10)
+| filter distinct_files >= 100 or unique_gb >= 5
+| filter timestamp_diff(current_time(), last_download, "HOUR") < 2
+| fields account, distinct_files, unique_gb, download_events, sites, source_ips, example_site, example_client, folder_zip_download, unmanaged_device, first_download, last_download
+| sort desc distinct_files
