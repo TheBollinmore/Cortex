@@ -1,0 +1,24 @@
+config case_sensitive = false timeframe = 30d
+| dataset = msft_o365_sharepoint_online_raw
+| filter Operation = "FileDownloaded" and UserType = 0
+| alter account   = lowercase(UserId)
+| alter bytes     = to_float(FileSizeBytes)
+| alter zip_dl    = if(UserAgent contains "Transform_Zip", 1, 0)
+| alter unmanaged = if(IsManagedDevice = false, 1, 0)
+| alter day       = format_timestamp("%Y-%m-%d", CreationTime, "America/New_York")
+| comp max(bytes) as file_bytes, count(Operation) as events, max(zip_dl) as zip_dl, max(unmanaged) as unmanaged,
+       max(SiteUrl) as site, max(ClientIP) as ip, max(ApplicationDisplayName) as app,
+       min(CreationTime) as first_dl, max(CreationTime) as last_dl
+  by account, day, ObjectId
+| comp count(ObjectId) as distinct_files, sum(file_bytes) as total_bytes, sum(events) as download_events,
+       count_distinct(site) as sites, count_distinct(ip) as source_ips, max(site) as example_site,
+       max(app) as example_client, max(zip_dl) as folder_zip_download, max(unmanaged) as unmanaged_device,
+       min(first_dl) as first_download, max(last_dl) as last_download
+  by account, day
+| alter unique_gb = divide(round(divide(total_bytes, 107374182.4)), 10)
+| windowcomp max(distinct_files) by account sort asc day between -30 and -1 as prior_max_files
+| windowcomp max(unique_gb) by account sort asc day between -30 and -1 as prior_max_gb
+| windowcomp count(distinct_files) by account sort asc day between -30 and -1 as prior_active_days
+| filter distinct_files >= 100 or unique_gb >= 5
+| fields day, account, distinct_files, unique_gb, prior_max_files, prior_max_gb, prior_active_days, download_events, sites, source_ips, example_site, example_client, folder_zip_download, unmanaged_device, first_download, last_download
+| sort desc day
