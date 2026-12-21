@@ -1,0 +1,36 @@
+Ranks process/file-extension pairs by lift, meaning how much less often a program writes a file type than the two baselines would predict. Sorting on the process's share alone does not work for this pair. Browsers, sync clients and installers write most files and touch almost every extension once, so their long tails score lower than a word processor writing an executable or a script host writing a DLL. The reciprocal of observed_vs_expected reads as "this program writing this file type is N times rarer than chance."
+
+The process is keyed on image name and the file on its lowercased extension, taken from file write and create-new events. Only the final extension counts, so invoice.pdf.exe is an exe. hosts counts the machines the pair occurred on.
+
+Nothing is excluded by name. The extension floor removes one-off and random extensions, which would otherwise each look rare for whatever wrote them.
+
+TUNING Thresholds are n_a (extension baseline), n_b (process baseline) and n_ab (pair rarity). Both floors start at the same value. Raise the extension floor first if temporary or application-specific extensions crowd the output.
+
+BLIND SPOT Rename events are not included. A file written under a temporary extension and renamed to its final one, which is how browsers and many droppers work, is counted under the temporary extension only. A program writing a type it legitimately writes is a common pair and invisible, so a browser downloading an executable will never appear. Ransomware using a random extension per victim falls under the extension floor.
+
+Rarity is not maliciousness. Triage on the file's path, what happened to it next (executed, loaded, deleted), and the writer's command line.
+
+
+config case_sensitive = false timeframe = 7d
+| dataset = xdr_data
+| filter event_type = ENUM.FILE and event_sub_type in (ENUM.FILE_WRITE, ENUM.FILE_CREATE_NEW)
+| filter agent_os_type = ENUM.AGENT_OS_WINDOWS
+| alter process   = lowercase(actor_process_image_name)
+| alter extension = lowercase(action_file_extension)
+| filter extension != null and process != null
+| comp count(extension) as n_ab, count_distinct(agent_hostname) as entities by extension, process
+| alter scope_all = 1
+| windowcomp sum(n_ab) by extension as n_a
+| windowcomp sum(n_ab) by process as n_b
+| windowcomp sum(n_ab) by scope_all as n_total
+| alter f_ab = to_float(n_ab)
+| alter f_a  = to_float(n_a)
+| alter f_b  = to_float(n_b)
+| alter f_n  = to_float(n_total)
+| alter share_a = divide(f_ab, f_a)
+| alter share_b = divide(f_ab, f_b)
+| alter observed_vs_expected = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
+| filter n_a >= 1000 and n_b >= 1000 and n_ab <= 3
+| fields extension, process, n_ab as times_seen_together, n_a as extension_total, n_b as process_total, entities as hosts, share_a as share_of_extension, share_b as share_of_process, observed_vs_expected
+| sort asc observed_vs_expected
+| limit 200
