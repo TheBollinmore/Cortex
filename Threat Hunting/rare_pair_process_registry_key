@@ -1,0 +1,38 @@
+Ranks process/registry-key pairs by lift, meaning how much less often a program sets values under a key than the two baselines would predict. Sorting on the process's share alone does not work for this pair. Service hosts and the shell perform most registry writes across a vast number of keys, so every key they touch occasionally scores lower than a document viewer writing to an autorun key. The reciprocal of observed_vs_expected reads as "this program writing this key is N times rarer than chance."
+
+The process is keyed on image name and the key on its full path, from set-value events only. User SIDs and GUIDs in the path are collapsed, because every user's hive and every class or device GUID would otherwise be its own key and manufacture false rarity. The value name is not part of the key, so all values under one key share a baseline. hosts counts the machines the pair occurred on.
+
+The normalization is deliberately light. Numeric instance subkeys and device-specific identifiers that are not GUIDs still fragment, and keys of that kind will show as rare for no reason. Add a replacement for any pattern you see repeating in the output.
+
+TUNING Thresholds are n_a (key baseline), n_b (process baseline) and n_ab (pair rarity). The key floor is half the process floor because registry paths are high-cardinality even after normalization. Lower it further only after tightening the normalization, or fragmented keys will flood the results.
+
+BLIND SPOT This finds unusual writers of busy keys, not writes to quiet ones. A new service key, an Image File Execution Options entry or any other seldom-written persistence location has no key baseline and falls under the floor. Keep a fixed watchlist of those locations alongside this query. Value data is not examined.
+
+Rarity is not maliciousness. Triage on the value name and data, and on the writer's command line and parent.
+
+
+config case_sensitive = false timeframe = 7d
+| dataset = xdr_data
+| filter event_type = ENUM.REGISTRY and event_sub_type = ENUM.REGISTRY_SET_VALUE
+| filter agent_os_type = ENUM.AGENT_OS_WINDOWS
+| alter process = lowercase(actor_process_image_name)
+| alter reg_key = lowercase(action_registry_key_name)
+| alter reg_key = replex(reg_key, "s-1-5-21-[[:digit:]-]+", "<sid>")
+| alter reg_key = replex(reg_key, "[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}", "<uuid>")
+| filter reg_key != null and process != null
+| comp count(reg_key) as n_ab, count_distinct(agent_hostname) as entities by reg_key, process
+| alter scope_all = 1
+| windowcomp sum(n_ab) by reg_key as n_a
+| windowcomp sum(n_ab) by process as n_b
+| windowcomp sum(n_ab) by scope_all as n_total
+| alter f_ab = to_float(n_ab)
+| alter f_a  = to_float(n_a)
+| alter f_b  = to_float(n_b)
+| alter f_n  = to_float(n_total)
+| alter share_a = divide(f_ab, f_a)
+| alter share_b = divide(f_ab, f_b)
+| alter observed_vs_expected = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
+| filter n_a >= 500 and n_b >= 1000 and n_ab <= 3
+| fields reg_key, process, n_ab as times_seen_together, n_a as reg_key_total, n_b as process_total, entities as hosts, share_a as share_of_reg_key, share_b as share_of_process, observed_vs_expected
+| sort asc observed_vs_expected
+| limit 200
