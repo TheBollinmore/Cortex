@@ -1,0 +1,40 @@
+Ranks account/host network-logon pairs by lift, meaning how much less often an account authenticates to a machine over the network than the two baselines would predict. This is the lateral-movement shape: SMB, WinRM, remote service creation and remote scheduled tasks all leave a type 3 logon on the target. Sorting on the host's share alone does not work, because domain controllers and file servers receive network logons from nearly every account and bury everything else beneath their long tails. The reciprocal of observed_vs_expected reads as "this account reaching this host is N times rarer than chance."
+
+Covers Security event 4624, logon type 3 only. Keys are the same as the interactive query: TargetUserName without domain, and the host cut to its short name so the short and FQDN forms of one machine do not split. source_ips counts the distinct addresses the pair came from, which for this logon type is the most useful triage column because it names where the movement started.
+
+Machine accounts are excluded along with the anonymous, system and service identities. Computer accounts authenticate to servers constantly and would otherwise account for most of the volume.
+
+TUNING Thresholds are n_a (account baseline), n_b (host baseline) and n_ab (pair rarity). Volume is in the millions per day, so the floors are ten times the interactive query and the window is seven days. Raise the floors if you widen the window. Service accounts with very large baselines will rank first on arithmetic, so read the top of the list with that in mind or filter known ones above the comp.
+
+BLIND SPOT The machine-account exclusion also hides movement that uses a computer account, such as a relayed machine credential or SYSTEM on a compromised host authenticating as that host. An account reaching a server it already reaches routinely is invisible whatever the credential's origin. The event is logged on the destination only, so a destination that does not forward its Security log is a gap.
+
+Rarity is not maliciousness. Triage on source address, what ran on the target in the following minutes, and whether the account's role explains the connection.
+
+
+config case_sensitive = false timeframe = 7d
+| dataset = microsoft_windows_raw
+| filter event_id = 4624
+| alter logon_type = json_extract_scalar(event_data, "$.LogonType")
+| filter logon_type in ("3")
+| alter account  = lowercase(json_extract_scalar(event_data, "$.TargetUserName"))
+| alter dst_host = replex(lowercase(host_name), "[.].*$", "")
+| alter src_ip   = json_extract_scalar(event_data, "$.IpAddress")
+| filter account not contains "$" and account not contains "dwm-" and account not contains "umfd-"
+| filter account not in ("anonymous logon", "system", "local service", "network service")
+| filter account != null and dst_host != null
+| comp count(account) as n_ab, count_distinct(src_ip) as entities by account, dst_host
+| alter scope_all = 1
+| windowcomp sum(n_ab) by account as n_a
+| windowcomp sum(n_ab) by dst_host as n_b
+| windowcomp sum(n_ab) by scope_all as n_total
+| alter f_ab = to_float(n_ab)
+| alter f_a  = to_float(n_a)
+| alter f_b  = to_float(n_b)
+| alter f_n  = to_float(n_total)
+| alter share_a = divide(f_ab, f_a)
+| alter share_b = divide(f_ab, f_b)
+| alter observed_vs_expected = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
+| filter n_a >= 500 and n_b >= 500 and n_ab <= 3
+| fields account, dst_host, n_ab as times_seen_together, n_a as account_total, n_b as dst_host_total, entities as source_ips, share_a as share_of_account, share_b as share_of_dst_host, observed_vs_expected
+| sort asc observed_vs_expected
+| limit 200
