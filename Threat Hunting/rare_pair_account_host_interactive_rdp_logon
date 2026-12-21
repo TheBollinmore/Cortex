@@ -1,0 +1,39 @@
+Ranks account/host logon pairs by lift, meaning how much less often an account signs in to a machine than the two baselines would predict, so the ranking weighs the account's activity and the host's activity together. Sorting on the share of a host's logons alone does not work for this pair. Shared machines such as jump hosts and terminal servers take logons from so many accounts that every occasional visitor there scores lower than an out-of-place logon on a quiet workstation, and sorting on the account's share has the mirror problem with administrators who touch many machines. The reciprocal of observed_vs_expected reads directly as "this account on this host is N times rarer than chance."
+
+Covers Security event 4624 with logon types 2, 10 and 11 (console, RDP, cached). Network logons are a separate query because their volume is roughly 150 times higher and would swamp both baselines. The account is keyed on TargetUserName without the domain, so a local account and a domain account with the same name share one baseline, and the built-in local administrator pools across every machine. The host is cut to its short name because the same machine reports under both its short name and its FQDN, which would otherwise split one host into two identities and manufacture false rarity.
+
+Machine accounts, the DWM- and UMFD- session pseudo-accounts, and the anonymous, system and service identities are excluded. They log on at every boot or session start, so their baselines are enormous and carry no signal about a person.
+
+TUNING Thresholds are n_a (account baseline), n_b (host baseline) and n_ab (pair rarity). Interactive volume is low, about 350 events per 15 minutes in a weekday sample, so the floors are small. A host floor set too high removes single-user workstations, which is exactly where an unexpected second account matters most. Set too low, it admits machines with too little history to say what normal looks like. Check the distribution of logons per host before settling it.
+
+BLIND SPOT A newly created account or a newly built host has no baseline and the floors remove it, so first-ever logons need a first-seen query alongside this one. An account abused on machines it already uses is invisible, and so is any host whose Security log is not collected. source_ips is often empty or loopback for console logons.
+
+Rarity is not maliciousness. Triage on logon type, source address, time of day, and whether the account's owner has any reason to be on that machine.
+
+config case_sensitive = false timeframe = 30d
+| dataset = microsoft_windows_raw
+| filter event_id = 4624
+| alter logon_type = json_extract_scalar(event_data, "$.LogonType")
+| filter logon_type in ("2", "10", "11")
+| alter account  = lowercase(json_extract_scalar(event_data, "$.TargetUserName"))
+| alter dst_host = replex(lowercase(host_name), "[.].*$", "")
+| alter src_ip   = json_extract_scalar(event_data, "$.IpAddress")
+| filter account not contains "$" and account not contains "dwm-" and account not contains "umfd-"
+| filter account not in ("anonymous logon", "system", "local service", "network service")
+| filter account != null and dst_host != null
+| comp count(account) as n_ab, count_distinct(src_ip) as entities by account, dst_host
+| alter scope_all = 1
+| windowcomp sum(n_ab) by account as n_a
+| windowcomp sum(n_ab) by dst_host as n_b
+| windowcomp sum(n_ab) by scope_all as n_total
+| alter f_ab = to_float(n_ab)
+| alter f_a  = to_float(n_a)
+| alter f_b  = to_float(n_b)
+| alter f_n  = to_float(n_total)
+| alter share_a = divide(f_ab, f_a)
+| alter share_b = divide(f_ab, f_b)
+| alter observed_vs_expected = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
+| filter n_a >= 50 and n_b >= 50 and n_ab <= 2
+| fields account, dst_host, n_ab as times_seen_together, n_a as account_total, n_b as dst_host_total, entities as source_ips, share_a as share_of_account, share_b as share_of_dst_host, observed_vs_expected
+| sort asc observed_vs_expected
+| limit 200
