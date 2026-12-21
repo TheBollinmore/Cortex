@@ -1,0 +1,37 @@
+Ranks process/account pairs by lift, meaning how much less often an account runs a program than the two baselines would predict. Sorting on the account's share alone does not work for this pair. SYSTEM and a few service accounts start a large share of all processes, so every rare program under them scores lower than a finance user running a directory enumeration tool for the first time. The reciprocal of observed_vs_expected reads as "this account running this program is N times rarer than chance."
+
+The process is keyed on image name alone and the account on the user the new process runs as (DOMAIN\user). Name keying is deliberate here. It pools every copy of a tool into one baseline, which is what lets the question be about who runs it and not where it lives. hosts counts the machines the pair occurred on.
+
+Universal children (conhost.exe, werfault.exe, wermgr.exe) are removed before counting, so they are out of the baselines as well as the output. They run under nearly every account and say nothing about intent.
+
+TUNING Thresholds are n_a (process baseline), n_b (account baseline) and n_ab (pair rarity). The account floor decides how much history an account needs before the query will judge it. Set it too high and you lose low-activity accounts, including dormant privileged ones, which are among the accounts you most want to hear about.
+
+BLIND SPOT Name keying cannot tell you which binary ran, and a planted binary named after a common tool inherits that tool's baseline. Rare programs and rarely used accounts fall under the floors. The account is the identity the process runs as, not the person who caused it, so a service acting on a user's behalf shows as the service. Run it alongside the parent/child hunt, which answers what launched it.
+
+Rarity is not maliciousness. Triage on command line, host count, and whether that role has any reason to run the tool.
+
+
+config case_sensitive = false timeframe = 30d
+| dataset = xdr_data
+| filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+| filter agent_os_type = ENUM.AGENT_OS_WINDOWS
+| alter process = lowercase(action_process_image_name)
+| alter account = lowercase(action_process_username)
+| filter process not in ("conhost.exe", "werfault.exe", "wermgr.exe")
+| filter process != null and account != null
+| comp count(process) as n_ab, count_distinct(agent_hostname) as entities by process, account
+| alter scope_all = 1
+| windowcomp sum(n_ab) by process as n_a
+| windowcomp sum(n_ab) by account as n_b
+| windowcomp sum(n_ab) by scope_all as n_total
+| alter f_ab = to_float(n_ab)
+| alter f_a  = to_float(n_a)
+| alter f_b  = to_float(n_b)
+| alter f_n  = to_float(n_total)
+| alter share_a = divide(f_ab, f_a)
+| alter share_b = divide(f_ab, f_b)
+| alter observed_vs_expected = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
+| filter n_a >= 1000 and n_b >= 500 and n_ab <= 3
+| fields process, account, n_ab as times_seen_together, n_a as process_total, n_b as account_total, entities as hosts, share_a as share_of_process, share_b as share_of_account, observed_vs_expected
+| sort asc observed_vs_expected
+| limit 200
