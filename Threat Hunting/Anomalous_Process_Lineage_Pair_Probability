@@ -48,10 +48,19 @@ config case_sensitive = false timeframe = 30d
 | alter p_b_given_a = divide(f_ab, f_a)
 | alter lift_ab     = divide(multiply(f_ab, f_n), multiply(f_a, f_b))
 | filter child not in ("conhost.exe","werfault.exe","wermgr.exe")
+| filter pname not in ("nessus-agent-module.exe")
 | filter n_b >= 500
 | filter n_a >= 1000
 | filter n_ab <= 5
-| fields child, pname, parent, n_ab, n_a, n_b, hosts,
-         p_a_given_b, p_b_given_a, lift_ab
-| sort asc lift_ab
+| fields child        as child_process,
+         pname        as parent_process,
+         parent       as parent_normalized_path,
+         n_ab         as times_seen_together,
+         n_a          as child_total_launches,
+         n_b          as parent_total_spawns,
+         hosts        as hosts_seen_on,
+         p_a_given_b  as share_of_parent_spawns,
+         p_b_given_a  as share_of_child_launches,
+         lift_ab      as observed_vs_expected
+| sort asc observed_vs_expected
 | limit 200
